@@ -1006,6 +1006,8 @@
       <div class="filter-bar" style="flex-wrap:wrap">
         <input type="text" id="cf-search" placeholder="Follow-up यादीत Customer शोधा..." oninput="renderCustomerFollowupTable()" style="min-width:180px">
         <select id="cf-status-filter" onchange="renderCustomerFollowupTable()">
+          <option value="open" selected>📋 फक्त अपूर्ण (All Tick नसलेले)</option>
+          <option value="completed">✅ All Tick झालेले (पूर्ण)</option>
           <option value="all">Status: सर्व</option>
           <option value="active">Status: फक्त Active</option>
           <option value="inactive">Status: फक्त X (ITR File नाही करायचं)</option>
@@ -1360,6 +1362,10 @@ let editTarget = null;
 let staffDeleteTarget = null;
 let isDark = false;
 
+/* सर्व 7 काम (Statement Received सह) — "All Tick" आणि "पूर्ण" यादीसाठी */
+const CF_ALL_FIELDS = ['statementReceived','setupDone','checkingDone','returnUploadDone','printDone','paymentDone','printIssueDone'];
+function isAllDone(c) { return CF_ALL_FIELDS.every(f => c[f]); }
+
 function showSync(on) { document.getElementById('sync-banner').style.display = on ? 'block' : 'none'; }
 
 function mapRecordFromDb(r) {
@@ -1410,19 +1416,19 @@ async function toggleAllFlagsForCustomer(id, value) {
   const c = customers.find(x => x.id === id);
   if (!c) return;
   if (c.inactive) { showToast('⚠️ हा Customer X मार्क आहे — आधी Active करा!'); renderCustomerFollowupTable(); return; }
-  const fields = ['setupDone','checkingDone','returnUploadDone','printDone','paymentDone','printIssueDone'];
-  const dbFieldMap = { setupDone: 'setup_done', checkingDone: 'checking_done', returnUploadDone: 'return_upload_done', printDone: 'print_done', paymentDone: 'payment_done', printIssueDone: 'print_issue_done' };
+  const dbFieldMap = { statementReceived: 'statement_received', setupDone: 'setup_done', checkingDone: 'checking_done', returnUploadDone: 'return_upload_done', printDone: 'print_done', paymentDone: 'payment_done', printIssueDone: 'print_issue_done' };
   const prev = {};
-  fields.forEach(f => { prev[f] = c[f]; c[f] = value; });
+  CF_ALL_FIELDS.forEach(f => { prev[f] = c[f]; c[f] = value; });
   showSync(true);
   const updateObj = {};
-  fields.forEach(f => { updateObj[dbFieldMap[f]] = value; });
+  CF_ALL_FIELDS.forEach(f => { updateObj[dbFieldMap[f]] = value; });
   const { error } = await sb.from('aj_customers').update(updateObj).eq('id', id);
   showSync(false);
-  if (error) { showToast('⚠️ Update होऊ शकले नाही'); fields.forEach(f => { c[f] = prev[f]; }); renderCustomerFollowupTable(); return; }
+  if (error) { showToast('⚠️ Update होऊ शकले नाही'); CF_ALL_FIELDS.forEach(f => { c[f] = prev[f]; }); renderCustomerFollowupTable(); return; }
   renderCustomerFollowupTable();
-  logAudit(`✅ ${c.name} — सर्व 6 काम एकत्र ${value ? 'Tick' : 'Untick'} केली`, value ? 'सर्व पूर्ण झाले ✔️' : 'सर्व Pending ✖️');
-  showToast(value ? '✅ सर्व 6 Tick झाले!' : '↺ सर्व Untick झाले!');
+  renderWaList();
+  logAudit(`✅ ${c.name} — सर्व 7 काम (Statement सह) एकत्र ${value ? 'Tick' : 'Untick'} केली`, value ? 'सर्व पूर्ण झाले ✔️' : 'सर्व Pending ✖️');
+  showToast(value ? '✅ सर्व Tick झाले! Customer "पूर्ण झालेले" यादीत गेला.' : '↺ सर्व Untick झाले! Customer पुन्हा चालू यादीत आला.');
 }
 
 async function initData() {
@@ -2055,6 +2061,9 @@ function resetCustomerFilters() {
     const el = document.getElementById(id);
     if (el) el.value = 'all';
   });
+  // Status filter चा default "फक्त अपूर्ण" असतो
+  const sf = document.getElementById('cf-status-filter');
+  if (sf) sf.value = 'open';
   const s = document.getElementById('cf-search');
   if (s) s.value = '';
   renderCustomerFollowupTable();
@@ -2140,7 +2149,7 @@ function renderCustomerFollowupTable() {
   if (!tbody) return;
   const searchEl = document.getElementById('cf-search');
   const q = (searchEl ? searchEl.value : '').toLowerCase();
-  const statusFilter = document.getElementById('cf-status-filter')?.value || 'all';
+  const statusFilter = document.getElementById('cf-status-filter')?.value || 'open';
   const worktypeFilter = document.getElementById('cf-worktype-filter')?.value || 'all';
   const colFields = ['setupDone','checkingDone','returnUploadDone','printDone','paymentDone','printIssueDone'];
   const colFilters = {};
@@ -2150,6 +2159,8 @@ function renderCustomerFollowupTable() {
   list = list.filter(c => !q || fuzzyNameMatch(c.name, q) || (c.mobile || '').includes(q));
   if (statusFilter === 'active') list = list.filter(c => !c.inactive);
   if (statusFilter === 'inactive') list = list.filter(c => c.inactive);
+  if (statusFilter === 'open') list = list.filter(c => !isAllDone(c));
+  if (statusFilter === 'completed') list = list.filter(c => isAllDone(c));
   if (worktypeFilter !== 'all') list = list.filter(c => c.workType === worktypeFilter);
   colFields.forEach(f => {
     if (colFilters[f] === 'done') list = list.filter(c => c[f]);
@@ -2157,7 +2168,10 @@ function renderCustomerFollowupTable() {
   });
   list.sort((a, b) => a.name.localeCompare(b.name, 'mr'));
 
-  if (countEl) countEl.textContent = statusFilter === 'trash' ? `${list.length} Trash मधील Customers` : `${list.length} Customers`;
+  const doneTotal = customers.filter(c => !c.deleted && isAllDone(c)).length;
+  if (countEl) countEl.textContent = statusFilter === 'trash'
+    ? `${list.length} Trash मधील Customers`
+    : `${list.length} Customers • ✅ पूर्ण: ${doneTotal}`;
   updateBulkBar();
   if (!list.length) {
     tbody.innerHTML = `<tr><td colspan="15"><div class="empty-state"><div class="empty-state-icon">👤</div><p>या Filter मध्ये कोणताही Customer सापडला नाही</p></div></td></tr>`;
@@ -2192,7 +2206,7 @@ function renderCustomerFollowupTable() {
         </select>
       </td>
       <td class="cf-mobile-col" style="color:var(--text2);font-size:13px">${esc(c.mobile || '-')}</td>
-      <td class="chk-cell"><input type="checkbox" title="${esc(c.name)} — सर्व 6 Tick करा" ${['setupDone','checkingDone','returnUploadDone','printDone','paymentDone','printIssueDone'].every(f => c[f]) ? 'checked' : ''} ${c.inactive ? 'disabled' : ''} onchange="toggleAllFlagsForCustomer(${c.id}, this.checked)"></td>
+      <td class="chk-cell"><input type="checkbox" title="${esc(c.name)} — सर्व Tick करा (Statement सह)" ${isAllDone(c) ? 'checked' : ''} ${c.inactive ? 'disabled' : ''} onchange="toggleAllFlagsForCustomer(${c.id}, this.checked)"></td>
       <td class="chk-cell"><input type="checkbox" title="${esc(c.name)} — Statement Received" ${c.statementReceived ? 'checked' : ''} ${c.inactive ? 'disabled' : ''} onchange="toggleCustomerFlag(${c.id}, 'statementReceived', this.checked)"></td>
       <td class="chk-cell"><input type="checkbox" title="${esc(c.name)} — Setup Done" ${c.setupDone ? 'checked' : ''} ${c.inactive ? 'disabled' : ''} onchange="toggleCustomerFlag(${c.id}, 'setupDone', this.checked)"></td>
       <td class="chk-cell"><input type="checkbox" title="${esc(c.name)} — Checking Done" ${c.checkingDone ? 'checked' : ''} ${c.inactive ? 'disabled' : ''} onchange="toggleCustomerFlag(${c.id}, 'checkingDone', this.checked)"></td>
@@ -2286,7 +2300,8 @@ async function toggleCustomerFlag(id, field, value) {
   const { error } = await sb.from('aj_customers').update({ [dbFieldMap[field]]: value }).eq('id', id);
   showSync(false);
   if (error) { showToast('⚠️ Update होऊ शकले नाही'); c[field] = prevValue; renderCustomerFollowupTable(); return; }
-  if (field === 'statementReceived') renderWaList();
+  renderWaList();
+  renderCustomerFollowupTable();
   logAudit(`✅ ${c.name} — ${labelMap[field]}`, value ? 'पूर्ण झाले ✔️' : 'पूर्ण नाही ✖️');
   showToast('✅ Update झाले!');
 }
@@ -2340,11 +2355,11 @@ function viewCustomerHistory(id) {
   const c = customers.find(x => x.id === id);
   if (!c) return;
   if (!c.yearHistory || !c.yearHistory.length) { alert(`"${c.name}" साठी अजून मागील वर्षांचा History नाही.`); return; }
-  const labels = { setupDone: 'Setup', checkingDone: 'Checking', returnUploadDone: 'Return Upload', printDone: 'Print', paymentDone: 'Payment', printIssueDone: 'Print Issue' };
+  const labels = { statementReceived: 'Statement Received', setupDone: 'Setup', checkingDone: 'Checking', returnUploadDone: 'Return Upload', printDone: 'Print', paymentDone: 'Payment', printIssueDone: 'Print Issue' };
   let msg = `${c.name} — मागील वर्षांचा History:\n\n`;
   c.yearHistory.slice().reverse().forEach(h => {
     msg += `📅 वर्ष: ${h.year}\n`;
-    Object.keys(labels).forEach(f => { msg += `   ${h[f] ? '✔️' : '✖️'} ${labels[f]}\n`; });
+    Object.keys(labels).forEach(f => { if (f in h) msg += `   ${h[f] ? '✔️' : '✖️'} ${labels[f]}\n`; });
     msg += `\n`;
   });
   alert(msg);
@@ -2355,21 +2370,19 @@ async function startNewYearForCustomer(id) {
   if (!c) return;
   const year = prompt('कोणत्या वर्षाचा Record Save करायचा? (उदा. 2025-26)', '');
   if (!year) return;
-  const fields = ['setupDone','checkingDone','returnUploadDone','printDone','paymentDone','printIssueDone'];
   const snapshot = { year: year.trim() };
-  fields.forEach(f => { snapshot[f] = c[f]; });
+  CF_ALL_FIELDS.forEach(f => { snapshot[f] = c[f]; });
   const newHistory = [...(c.yearHistory || []), snapshot];
-  const resetVals = {};
-  fields.forEach(f => { resetVals[f] = false; });
   showSync(true);
   const { error } = await sb.from('aj_customers').update({
-    year_history: newHistory, setup_done: false, checking_done: false, return_upload_done: false, print_done: false, payment_done: false, print_issue_done: false
+    year_history: newHistory, statement_received: false, setup_done: false, checking_done: false, return_upload_done: false, print_done: false, payment_done: false, print_issue_done: false
   }).eq('id', id);
   showSync(false);
   if (error) { showToast('⚠️ Save होऊ शकले नाही'); return; }
   c.yearHistory = newHistory;
-  fields.forEach(f => { c[f] = false; });
+  CF_ALL_FIELDS.forEach(f => { c[f] = false; });
   renderCustomerFollowupTable();
+  renderWaList();
   logAudit(`📅 ${c.name} — वर्ष "${year}" Save करून नवीन वर्षासाठी Reset केला`, '');
   showToast(`📅 वर्ष "${year}" Save झालं, नवीन वर्षासाठी तयार!`);
 }
@@ -2463,8 +2476,8 @@ async function importCustomersCSV(file) {
 }
 
 function exportCustomersCSV(filename) {
-  const header = ['Customer Name', 'Mobile', 'Status', 'Setup Done', 'Checking Done', 'Return Upload Done', 'Print Done', 'Payment Done', 'Print Issue to Customer'];
-  const rows = customers.map(c => [c.name, c.mobile || '', c.inactive ? 'X (ITR File नाही)' : 'Active', c.setupDone ? 'Yes' : 'No', c.checkingDone ? 'Yes' : 'No', c.returnUploadDone ? 'Yes' : 'No', c.printDone ? 'Yes' : 'No', c.paymentDone ? 'Yes' : 'No', c.printIssueDone ? 'Yes' : 'No']);
+  const header = ['Customer Name', 'Mobile', 'Status', 'Statement Received', 'Setup Done', 'Checking Done', 'Return Upload Done', 'Print Done', 'Payment Done', 'Print Issue to Customer'];
+  const rows = customers.map(c => [c.name, c.mobile || '', c.inactive ? 'X (ITR File नाही)' : 'Active', c.statementReceived ? 'Yes' : 'No', c.setupDone ? 'Yes' : 'No', c.checkingDone ? 'Yes' : 'No', c.returnUploadDone ? 'Yes' : 'No', c.printDone ? 'Yes' : 'No', c.paymentDone ? 'Yes' : 'No', c.printIssueDone ? 'Yes' : 'No']);
   const csv = header.join(',') + '\n' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
   const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
