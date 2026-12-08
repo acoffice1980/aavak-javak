@@ -582,6 +582,18 @@
     th, td { padding: 8px 10px; }
     .form-grid { grid-template-columns: 1fr; }
   }
+  /* ── FINANCIAL YEAR SCREEN ── */
+  #fy-screen {
+    min-height: 100vh;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+    background: linear-gradient(135deg, #6c5ce7 0%, #a29bfe 45%, #00cec9 100%);
+  }
+  .fy-note { font-size: 12px; color: var(--text3); margin-top: 10px; text-align: center; }
+  .fy-check { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text); margin-bottom:8px; cursor:pointer; }
+  #fy-chip:hover { background: rgba(255,255,255,0.4); color:#fff; }
 </style>
 </head>
 <body>
@@ -612,6 +624,18 @@
   </div>
 </div>
 
+<!-- FINANCIAL YEAR SCREEN -->
+<div id="fy-screen">
+  <div class="auth-card" style="max-width:420px">
+    <div class="auth-title">📅 Financial Year निवडा</div>
+    <div class="auth-sub">कोणत्या वर्षाचं काम करायचं आहे ते निवडा</div>
+    <div id="fy-list"></div>
+    <button class="btn-cancel" id="fy-create-btn" style="width:100%;margin-top:6px;display:none" onclick="openCreateFY()">➕ नवीन Financial Year बनवा</button>
+    <div class="fy-note">नवीन वर्षात Customers तसेच येतात, पण त्यांचे सगळे Tick रिकामे असतात.</div>
+    <button class="btn-cancel" style="width:100%;margin-top:14px" onclick="openLogoutModal()">🚪 Logout</button>
+  </div>
+</div>
+
 <!-- APP -->
 <div id="app">
   <!-- TOPBAR -->
@@ -625,6 +649,7 @@
       <input type="text" id="global-search" placeholder="Customer, document शोधा..." oninput="onGlobalSearch(this.value)">
     </div>
     <div class="topbar-right">
+      <button class="logout-btn" id="fy-chip" onclick="showFYScreen()" title="Financial Year बदला">📅 FY</button>
       <button class="theme-btn" onclick="toggleTheme()" title="Theme बदला">🌙</button>
       <div class="user-chip">
         <div class="user-avatar" id="user-avatar">S</div>
@@ -1331,6 +1356,30 @@
   </div>
 </div>
 
+<!-- CREATE FY MODAL -->
+<div class="modal-overlay hidden" id="fy-create-modal">
+  <div class="modal">
+    <div class="modal-title">➕ नवीन Financial Year बनवा</div>
+    <div class="form-grid" style="margin-bottom:10px">
+      <div class="field">
+        <label>नवीन वर्ष (उदा. 2026-27)</label>
+        <input type="text" id="fy-new-name" placeholder="2026-27">
+      </div>
+      <div class="field">
+        <label>Customers कोणत्या वर्षातून घ्यायचे?</label>
+        <select id="fy-src"></select>
+      </div>
+    </div>
+    <label class="fy-check"><input type="checkbox" id="fy-carry-xerox" checked> बाकी (Pending) Xerox Udhari नवीन वर्षात घ्या</label>
+    <label class="fy-check"><input type="checkbox" id="fy-carry-records"> Pending Aavak / Javak / जुन्या नोंदी नवीन वर्षात घ्या</label>
+    <div class="fy-note" style="text-align:left">Customers आपोआप येतील. सगळे Tick रिकामे होतील.</div>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeCreateFY()">रद्द करा</button>
+      <button class="btn-add" onclick="confirmCreateFY()">✅ वर्ष बनवा</button>
+    </div>
+  </div>
+</div>
+
 <!-- TOAST -->
 <div id="toast"></div>
 <div id="sync-banner" style="display:none;position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:var(--accent);color:#fff;padding:8px 16px;border-radius:20px;font-size:12px;z-index:999;box-shadow:var(--shadow-lg)">⏳ Syncing...</div>
@@ -1361,6 +1410,9 @@ let deleteTarget = null;
 let editTarget = null;
 let staffDeleteTarget = null;
 let isDark = false;
+let currentFY = '';
+let fyList = [];
+let creatingFY = false;
 
 /* सर्व 7 काम (Statement Received सह) — "All Tick" आणि "पूर्ण" यादीसाठी */
 const CF_ALL_FIELDS = ['statementReceived','setupDone','checkingDone','returnUploadDone','printDone','paymentDone','printIssueDone'];
@@ -1372,7 +1424,7 @@ function mapRecordFromDb(r) {
   return { id: r.id, type: r.type, customer: r.customer, documents: r.documents || [], date: r.date, status: r.status, note: r.note || '', expectedReturn: r.expected_return || '', by: r.by, createdAt: r.created_at };
 }
 function mapRecordToDb(r) {
-  return { id: r.id, type: r.type, customer: r.customer, documents: r.documents, date: r.date, status: r.status, note: r.note, expected_return: r.expectedReturn || null, by: r.by, created_at: r.createdAt };
+  return { id: r.id, type: r.type, customer: r.customer, documents: r.documents, date: r.date, status: r.status, note: r.note, expected_return: r.expectedReturn || null, by: r.by, created_at: r.createdAt, fy: currentFY };
 }
 function mapAuditFromDb(a) {
   return { id: a.id, time: a.time, user: a.user_name, action: a.action, details: a.details };
@@ -1440,22 +1492,29 @@ async function initData() {
     await sb.from('aj_users').insert(DEFAULT_USERS);
     users = [...DEFAULT_USERS];
   }
-  const { data: rData } = await sb.from('aj_records').select('*').order('id', { ascending: false });
-  records = (rData || []).map(mapRecordFromDb);
   const { data: aData } = await sb.from('aj_audit').select('*').order('id', { ascending: false }).limit(300);
   audit = (aData || []).map(mapAuditFromDb);
-  const { data: cData } = await sb.from('aj_customers').select('*').order('id', { ascending: false });
-  customers = (cData || []).map(mapCustomerFromDb);
-  const { data: xData } = await sb.from('aj_xerox_udhari').select('*').order('id', { ascending: false });
-  xeroxEntries = (xData || []).map(mapXeroxFromDb);
   showSync(false);
   setupRealtime();
+}
+
+/* निवडलेल्या वर्षाचाच data load करतो */
+async function loadFYData() {
+  showSync(true);
+  const { data: rData } = await sb.from('aj_records').select('*').eq('fy', currentFY).order('id', { ascending: false }).range(0, 4999);
+  records = (rData || []).map(mapRecordFromDb);
+  const { data: cData } = await sb.from('aj_customers').select('*').eq('fy', currentFY).order('id', { ascending: false }).range(0, 4999);
+  customers = (cData || []).map(mapCustomerFromDb);
+  const { data: xData } = await sb.from('aj_xerox_udhari').select('*').eq('fy', currentFY).order('id', { ascending: false }).range(0, 4999);
+  xeroxEntries = (xData || []).map(mapXeroxFromDb);
+  showSync(false);
 }
 
 function setupRealtime() {
   sb.channel('aj_changes')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'aj_records' }, async () => {
-      const { data } = await sb.from('aj_records').select('*').order('id', { ascending: false });
+      if (!currentFY) return;
+      const { data } = await sb.from('aj_records').select('*').eq('fy', currentFY).order('id', { ascending: false }).range(0, 4999);
       records = (data || []).map(mapRecordFromDb);
       if (document.getElementById('app').style.display !== 'none') { updateAll(); generateReport(); renderCustomerView(); }
     })
@@ -1470,13 +1529,15 @@ function setupRealtime() {
       renderHistory();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'aj_customers' }, async () => {
-      const { data } = await sb.from('aj_customers').select('*').order('id', { ascending: false });
+      if (!currentFY) return;
+      const { data } = await sb.from('aj_customers').select('*').eq('fy', currentFY).order('id', { ascending: false }).range(0, 4999);
       customers = (data || []).map(mapCustomerFromDb);
       renderCustomerFollowupTable();
       renderWaList();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'aj_xerox_udhari' }, async () => {
-      const { data } = await sb.from('aj_xerox_udhari').select('*').order('id', { ascending: false });
+      if (!currentFY) return;
+      const { data } = await sb.from('aj_xerox_udhari').select('*').eq('fy', currentFY).order('id', { ascending: false }).range(0, 4999);
       xeroxEntries = (data || []).map(mapXeroxFromDb);
       renderXeroxTable();
     })
@@ -1499,17 +1560,8 @@ async function doLogin() {
   document.getElementById('user-display').textContent = user.name;
   document.getElementById('user-avatar').textContent = user.name[0].toUpperCase();
   document.getElementById('auth-screen').style.display = 'none';
-  document.getElementById('app').style.display = 'block';
   document.getElementById('staff-tab-btn').style.display = currentRole === 'admin' ? '' : 'none';
-  setTodayDates();
-  updateAll();
-  generateReport();
-  renderHistory();
-  if (currentRole === 'admin') renderStaffTable();
-  loadWaTemplate();
-  setTimeout(autoBackupAllData, 1500);
-  const pendingCount = records.filter(r => r.status === 'Pending').length;
-  setTimeout(() => showToast(`👋 नमस्कार ${user.name}! आज ${pendingCount} नोंदी Pending आहेत.`), 500);
+  showFYScreen();
 }
 
 let _confirmModalAction = null;
@@ -1544,10 +1596,167 @@ function confirmLogout() {
 function doLogout() {
   currentUser = '';
   currentRole = '';
+  currentFY = '';
+  records = []; customers = []; xeroxEntries = [];
   document.getElementById('auth-screen').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
+  document.getElementById('fy-screen').style.display = 'none';
   document.getElementById('login-pass').value = '';
   document.getElementById('login-name').value = '';
+}
+
+/* ============ FINANCIAL YEAR ============ */
+async function showFYScreen() {
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('fy-screen').style.display = 'flex';
+  document.getElementById('fy-create-btn').style.display = currentRole === 'admin' ? '' : 'none';
+  const { data, error } = await sb.from('aj_financial_years').select('*').order('id', { ascending: false });
+  if (error) { showToast('⚠️ Financial Year ची list मिळाली नाही. SQL चालवली का?'); }
+  fyList = (data || []).map(f => f.id);
+  renderFYList();
+}
+
+function renderFYList() {
+  const box = document.getElementById('fy-list');
+  if (!fyList.length) {
+    box.innerHTML = `<div class="empty-state"><p>अजून कोणतंही Financial Year नाही.</p></div>`;
+    return;
+  }
+  box.innerHTML = fyList.map(f => `
+    <button class="btn-primary" style="margin-bottom:10px" onclick="enterFY('${f}')">
+      📅 ${f}${f === currentFY ? ' (सध्याचं)' : ''}
+    </button>
+  `).join('');
+}
+
+async function enterFY(fy) {
+  const firstEntry = !currentFY;
+  currentFY = fy;
+  selectedCustomerIds.clear();
+  await loadFYData();
+  document.getElementById('fy-screen').style.display = 'none';
+  document.getElementById('app').style.display = 'block';
+  document.getElementById('fy-chip').textContent = '📅 FY ' + fy;
+  setTodayDates();
+  updateAll();
+  generateReport();
+  renderHistory();
+  renderCustomerFollowupTable();
+  renderWaList();
+  renderXeroxTable();
+  renderCustomerView();
+  if (currentRole === 'admin') renderStaffTable();
+  loadWaTemplate();
+  switchTab('dashboard', document.querySelectorAll('.tab')[0]);
+  if (firstEntry) setTimeout(autoBackupAllData, 1500);
+  const pendingCount = records.filter(r => r.status === 'Pending').length;
+  setTimeout(() => showToast(`📅 FY ${fy} — आज ${pendingCount} नोंदी Pending आहेत.`), 500);
+}
+
+function nextFYName(name) {
+  const m = /^(\d{4})-\d{2}$/.exec(name || '');
+  if (!m) return '';
+  const y = Number(m[1]) + 1;
+  return y + '-' + String((y + 1) % 100).padStart(2, '0');
+}
+
+function openCreateFY() {
+  if (currentRole !== 'admin') { showToast('⚠️ फक्त Admin नवीन वर्ष बनवू शकतो!'); return; }
+  const sel = document.getElementById('fy-src');
+  sel.innerHTML = fyList.map(f => `<option value="${f}">${f}</option>`).join('');
+  document.getElementById('fy-new-name').value = nextFYName(fyList[0]);
+  document.getElementById('fy-create-modal').classList.remove('hidden');
+}
+function closeCreateFY() { document.getElementById('fy-create-modal').classList.add('hidden'); }
+
+async function insertInChunks(table, rows) {
+  for (let i = 0; i < rows.length; i += 500) {
+    const { error } = await sb.from(table).insert(rows.slice(i, i + 500));
+    if (error) return error;
+  }
+  return null;
+}
+
+async function confirmCreateFY() {
+  if (creatingFY) return;
+  const newFY = document.getElementById('fy-new-name').value.trim();
+  const srcFY = document.getElementById('fy-src').value;
+  const carryX = document.getElementById('fy-carry-xerox').checked;
+  const carryR = document.getElementById('fy-carry-records').checked;
+  if (!/^\d{4}-\d{2}$/.test(newFY)) { showToast('⚠️ वर्ष असं लिहा: 2026-27'); return; }
+  if (fyList.includes(newFY)) { showToast('⚠️ हे वर्ष आधीच बनलेलं आहे!'); return; }
+  creatingFY = true;
+  showSync(true);
+  const nowIso = new Date().toISOString();
+  const base = Date.now();
+  let fyInserted = false;
+  try {
+    let { error } = await sb.from('aj_financial_years').insert({ id: newFY, created_by: currentUser });
+    if (error) throw error;
+    fyInserted = true;
+
+    // 1) Customers — तसेच, पण सगळे Tick रिकामे
+    const { data: cs, error: csErr } = await sb.from('aj_customers').select('*').eq('fy', srcFY).eq('deleted', false).range(0, 4999);
+    if (csErr) throw csErr;
+    const custRows = (cs || []).map((c, i) => ({
+      id: base + i, name: c.name, mobile: c.mobile || '', work_type: c.work_type || '',
+      inactive: false, deleted: false, year_history: c.year_history || [],
+      statement_received: false, setup_done: false, checking_done: false,
+      return_upload_done: false, print_done: false, payment_done: false, print_issue_done: false,
+      created_at: nowIso, fy: newFY
+    }));
+    error = await insertInChunks('aj_customers', custRows);
+    if (error) throw error;
+
+    // 2) Pending Xerox Udhari (पर्याय)
+    let xCount = 0;
+    if (carryX) {
+      const { data: xs, error: xsErr } = await sb.from('aj_xerox_udhari').select('*').eq('fy', srcFY).eq('paid', false).range(0, 4999);
+      if (xsErr) throw xsErr;
+      const xRows = (xs || []).map((x, i) => ({
+        id: base + 100000 + i, customer_name: x.customer_name, pages: x.pages,
+        rate_per_page: x.rate_per_page, total_amount: x.total_amount,
+        paid: false, created_at: x.created_at, fy: newFY
+      }));
+      xCount = xRows.length;
+      error = await insertInChunks('aj_xerox_udhari', xRows);
+      if (error) throw error;
+    }
+
+    // 3) Pending Aavak / Javak / जुनी नोंद (पर्याय)
+    let rCount = 0;
+    if (carryR) {
+      const { data: rs, error: rsErr } = await sb.from('aj_records').select('*').eq('fy', srcFY).eq('status', 'Pending').range(0, 4999);
+      if (rsErr) throw rsErr;
+      const rRows = (rs || []).map((r, i) => ({
+        id: base + 200000 + i, type: r.type, customer: r.customer, documents: r.documents || [],
+        date: r.date, status: 'Pending', note: r.note || '', expected_return: r.expected_return || null,
+        by: r.by, created_at: r.created_at, fy: newFY
+      }));
+      rCount = rRows.length;
+      error = await insertInChunks('aj_records', rRows);
+      if (error) throw error;
+    }
+
+    fyList.unshift(newFY);
+    fyList.sort().reverse();
+    closeCreateFY();
+    renderFYList();
+    logAudit(`📅 नवीन Financial Year बनवलं: ${newFY}`, `${srcFY} मधून ${custRows.length} Customers${carryX ? `, ${xCount} Xerox Udhari` : ''}${carryR ? `, ${rCount} Pending नोंदी` : ''}`);
+    showToast(`✅ FY ${newFY} तयार! ${custRows.length} Customers आले.`);
+  } catch (e) {
+    console.error(e);
+    // अर्धवट बनलेलं वर्ष साफ करा, म्हणजे पुन्हा प्रयत्न करता येईल
+    if (fyInserted) {
+      await sb.from('aj_customers').delete().eq('fy', newFY);
+      await sb.from('aj_xerox_udhari').delete().eq('fy', newFY);
+      await sb.from('aj_records').delete().eq('fy', newFY);
+      await sb.from('aj_financial_years').delete().eq('id', newFY);
+    }
+    showToast('⚠️ नवीन वर्ष बनू शकलं नाही. परत प्रयत्न करा. (SQL चालवली का?)');
+  }
+  showSync(false);
+  creatingFY = false;
 }
 
 async function addStaff() {
@@ -1644,7 +1853,7 @@ async function addEntry(type) {
   const { error } = await sb.from('aj_records').insert({
     id: entry.id, type: entry.type, customer: entry.customer, documents: entry.documents,
     date: entry.date, status: entry.status, note: entry.note,
-    expected_return: entry.expectedReturn || null, by: entry.by, created_at: entry.createdAt
+    expected_return: entry.expectedReturn || null, by: entry.by, created_at: entry.createdAt, fy: currentFY
   });
   showSync(false);
   if (error) { showToast('⚠️ Save होऊ शकले नाही, परत प्रयत्न करा'); return; }
@@ -2274,7 +2483,7 @@ async function addCustomerManual() {
   const entry = { id: Date.now(), name, mobile, workType, inactive: false, deleted: false, yearHistory: [], statementReceived: false, setupDone: false, checkingDone: false, returnUploadDone: false, printDone: false, paymentDone: false, printIssueDone: false, createdAt: new Date().toISOString() };
   showSync(true);
   const { error } = await sb.from('aj_customers').insert({
-    id: entry.id, name: entry.name, mobile: entry.mobile, work_type: workType, inactive: false, deleted: false, year_history: [], statement_received: false, setup_done: false, checking_done: false, return_upload_done: false, print_done: false, payment_done: false, print_issue_done: false, created_at: entry.createdAt
+    id: entry.id, name: entry.name, mobile: entry.mobile, work_type: workType, inactive: false, deleted: false, year_history: [], statement_received: false, setup_done: false, checking_done: false, return_upload_done: false, print_done: false, payment_done: false, print_issue_done: false, created_at: entry.createdAt, fy: currentFY
   });
   showSync(false);
   if (error) { showToast('⚠️ Save होऊ शकले नाही'); return; }
@@ -2459,7 +2668,7 @@ async function importCustomersCSV(file) {
     });
     if (!newOnes.length) { showToast('⚠️ Import करण्यासाठी नवीन Customer सापडले नाहीत!'); document.getElementById('cf-import-file').value = ''; return; }
     const rows = newOnes.map((r, i) => ({
-      id: Date.now() + i, name: r.name, mobile: r.mobile, inactive: false, deleted: false, year_history: [], statement_received: false, setup_done: false, checking_done: false, return_upload_done: false, print_done: false, payment_done: false, print_issue_done: false, created_at: new Date().toISOString()
+      id: Date.now() + i, name: r.name, mobile: r.mobile, inactive: false, deleted: false, year_history: [], statement_received: false, setup_done: false, checking_done: false, return_upload_done: false, print_done: false, payment_done: false, print_issue_done: false, created_at: new Date().toISOString(), fy: currentFY
     }));
     showSync(true);
     const { error } = await sb.from('aj_customers').insert(rows);
@@ -2622,6 +2831,7 @@ function downloadBackup() {
   const backup = {
     app: 'Aavak Javak Office Records',
     exportedAt: new Date().toISOString(),
+    fy: currentFY,
     records: records,
     users: users,
     audit: audit
@@ -2631,7 +2841,7 @@ function downloadBackup() {
   const a = document.createElement('a');
   const dateStr = new Date().toISOString().split('T')[0];
   a.href = url;
-  a.download = `aavak-javak-backup-${dateStr}.json`;
+  a.download = `aavak-javak-backup-FY${currentFY}-${dateStr}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -2652,7 +2862,7 @@ function restoreBackup(file) {
       }
       pendingRestore = data;
       document.getElementById('restore-msg').textContent =
-        `या file मध्ये ${data.records.length} नोंदी आणि ${data.users.length} login आहेत. सध्याचा सगळा data बदलला जाईल.`;
+        `या file मध्ये ${data.records.length} नोंदी आणि ${data.users.length} login आहेत. फक्त सध्याच्या वर्षाच्या (FY ${currentFY}) नोंदी बदलल्या जातील, इतर वर्षांचा data सुरक्षित राहील.`;
       document.getElementById('restore-modal').classList.remove('hidden');
     } catch (err) {
       showToast('⚠️ File वाचता आली नाही!');
@@ -2666,7 +2876,7 @@ async function confirmRestore() {
   if (!pendingRestore) return;
   showSync(true);
   try {
-    await sb.from('aj_records').delete().gte('id', 0);
+    await sb.from('aj_records').delete().eq('fy', currentFY);
     await sb.from('aj_users').delete().gte('id', 0);
     await sb.from('aj_audit').delete().gte('id', 0);
     if (pendingRestore.records.length) await sb.from('aj_records').insert(pendingRestore.records.map(mapRecordToDb));
@@ -2736,7 +2946,7 @@ async function addXeroxEntry() {
   const entry = { id: Date.now(), name, pages, rate, total, paid: false, createdAt: new Date().toISOString() };
   showSync(true);
   const { error } = await sb.from('aj_xerox_udhari').insert({
-    id: entry.id, customer_name: name, pages, rate_per_page: rate, total_amount: total, paid: false, created_at: entry.createdAt
+    id: entry.id, customer_name: name, pages, rate_per_page: rate, total_amount: total, paid: false, created_at: entry.createdAt, fy: currentFY
   });
   showSync(false);
   if (error) { showToast('⚠️ Save होऊ शकले नाही'); return; }
